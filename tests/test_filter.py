@@ -35,7 +35,7 @@ def stored_filter_values(dataset):
     return dataset.id.get_create_plist().get_filter_by_id(FILTER_ID)[1]
 
 
-def write_without_plugin(tmp_path, images, chunks, filter_values, dtype=None, encoder_settings=None):
+def write_without_plugin(tmp_path, images, chunks, filter_values, dtype=None, encoder_settings=None, maxshape=None):
     np.save(tmp_path / "images.npy", images)
     writer = f"""
 import h5py, numpy as np, ojph
@@ -45,6 +45,7 @@ with h5py.File({str(tmp_path / "data.h5")!r}, "w") as file:
     dataset = file.create_dataset(
         "data", shape=images.shape, dtype={str(dtype or images.dtype)!r}, chunks={chunks!r},
         compression={FILTER_ID}, compression_opts={filter_values!r}, allow_unknown_filter=True,
+        maxshape={maxshape!r},
     )
     for index, image in enumerate(images):
         codestream = ojph.imwrite_to_memory(image, **{encoder_settings or {}!r})
@@ -102,11 +103,7 @@ def test_round_trip_through_filter(tmp_path, dtype, element_type, shape, chunks,
 
 @pytest.mark.parametrize("kernel", ["irv97", "rev53", "rev13", "rev12"])
 @pytest.mark.parametrize("decompositions", [0, 3, None])
-def test_encode_with_each_kernel(request, tmp_path, kernel, decompositions):
-    if decompositions == 0 and kernel != "irv97":
-        request.applymarker(
-            pytest.mark.xfail(strict=True, reason="libojph decodes a 0 sample as 32768 with no decompositions")
-        )
+def test_encode_with_each_kernel(tmp_path, kernel, decompositions):
     images = random_samples(np.uint16, (2, 256, 320), seed=7) >> 4
     compression_opts = (1, 0x02, 320, 256, 0, 3, KERNELS[kernel])
     if decompositions is not None:
@@ -166,6 +163,79 @@ def test_read_chunks_written_directly(tmp_path, kernel):
     if kernel != "irv97":
         np.testing.assert_array_equal(np.stack(expected_gray), gray_images)
         np.testing.assert_array_equal(np.stack(expected_color), color_images)
+
+
+EDGE_CHUNK_LAYOUTS = {
+    "gray": ((257, 700), (256, 512), 0),
+    "interleaved": ((257, 700, 3), (256, 512, 3), 3),
+    "planar": ((3, 257, 700), (3, 256, 512), PLANAR | 3),
+}
+
+
+def write_edge_chunks_at_their_real_size(path, data, chunks, filter_values, encoder_settings, **dataset_settings):
+    planar = bool(filter_values[4] & PLANAR)
+    with h5py.File(path, "w") as file:
+        dataset = file.create_dataset(
+            "data", shape=data.shape, dtype=data.dtype, chunks=chunks,
+            compression=FILTER_ID, compression_opts=filter_values, **dataset_settings,
+        )
+        for chunk in dataset.iter_chunks():
+            image = data[chunk].astype(data.dtype.newbyteorder("="))
+            if planar:
+                image = np.ascontiguousarray(np.moveaxis(image, 0, -1))
+            codestream = bytes(ojph.imwrite_to_memory(image, **encoder_settings))
+            dataset.id.write_direct_chunk(tuple(axis.start for axis in chunk), codestream)
+
+
+@pytest.mark.parametrize("layout", EDGE_CHUNK_LAYOUTS)
+@pytest.mark.parametrize("dtype, element_type", [("u1", 0x01), (">i2", 0x182)])
+@pytest.mark.parametrize("kernel", ["rev53", "rev12"])
+def test_read_edge_chunks_smaller_than_the_chunk(tmp_path, layout, dtype, element_type, kernel):
+    shape, chunks, components = EDGE_CHUNK_LAYOUTS[layout]
+    data = random_samples(np.dtype(dtype), shape, seed=10)
+    filter_values = (1, element_type, 512, 256, components, 3, KERNELS[kernel], 2)
+    write_edge_chunks_at_their_real_size(
+        tmp_path / "data.h5", data, chunks, filter_values, dict(PROGRESSIVE, wavelet=kernel)
+    )
+    with h5py.File(tmp_path / "data.h5", "r") as file:
+        dataset = file["data"]
+        np.testing.assert_array_equal(dataset[...], data)
+        corner = tuple(slice(-1, None) if size > 3 else slice(None) for size in shape)
+        np.testing.assert_array_equal(dataset[corner], data[corner])
+
+
+def test_read_smaller_codestreams_with_five_filter_values(tmp_path):
+    images = random_samples(np.uint16, (2, 200, 188), seed=13)
+    filter_values = (1, 0x0002, 320, 256, 0)
+    write_without_plugin(tmp_path, images, (1, 256, 320), filter_values, maxshape=(None, None, None))
+    with h5py.File(tmp_path / "data.h5", "r") as file:
+        assert stored_filter_values(file["data"]) == filter_values
+        np.testing.assert_array_equal(file["data"][...], images)
+
+
+def test_samples_outside_a_smaller_codestream_are_zero(tmp_path):
+    data = random_samples(np.uint16, (40, 50), seed=11)
+    write_edge_chunks_at_their_real_size(
+        tmp_path / "data.h5", data, (64, 64), (1, 0x02, 64, 64, 0, 3, 3, 2), PROGRESSIVE,
+        maxshape=(None, None), fillvalue=7
+    )
+    with h5py.File(tmp_path / "data.h5", "a") as file:
+        file["data"].resize((64, 64))
+        expected = np.zeros((64, 64), np.uint16)
+        expected[:40, :50] = data
+        np.testing.assert_array_equal(file["data"][...], expected)
+
+
+def test_write_into_a_chunk_with_a_smaller_codestream(tmp_path):
+    data = random_samples(np.uint8, (257, 700), seed=12)
+    write_edge_chunks_at_their_real_size(
+        tmp_path / "data.h5", data, (256, 512), (1, 0x01, 512, 256, 0, 3, 3, 2), PROGRESSIVE
+    )
+    data[100:200, 600:] = 5
+    with h5py.File(tmp_path / "data.h5", "a") as file:
+        file["data"][100:200, 600:] = 5
+    with h5py.File(tmp_path / "data.h5", "r") as file:
+        np.testing.assert_array_equal(file["data"][...], data)
 
 
 PROGRESSIVE = {"wavelet": "rev12", "num_decompositions": 2, "tlm_marker": True, "tileparts_at_resolutions": True}
@@ -322,8 +392,9 @@ def test_corrupt_codestream_error(tmp_path, damage, message):
         ((1, 0x0002, 320, 256, 0, 0), None, "version 1 has 0, 2, 5 or 8 cd_values, the dataset has 6"),
         ((1, 0x0002, 320, 256, 0, 3, 3, 2, 0), PROGRESSIVE, "the dataset has 9"),
         ((2, 0x0002), None, "this filter reads version 1"),
-        ((1, 0x0002, 300, 256, 0), None, "the codestream is 320 wide and 256 high"),
-        ((1, 0x0002, 320, 200, 0), None, "the codestream is 320 wide and 256 high"),
+        ((1, 0x0002, 300, 256, 0), None, "320 wide and 256 high, which is larger than the 300 by 256 chunk"),
+        ((1, 0x0002, 320, 200, 0), None, "320 wide and 256 high, which is larger than the 320 by 200 chunk"),
+        ((1, 0x0002, 300, 300, 0), None, "320 wide and 256 high, which is larger than the 300 by 300 chunk"),
         ((1, 0x0002, 320, 256, PLANAR), None, "the planar flag needs a component count"),
         ((1, 0x0002, 320, 256, 3), None, "the codestream has 1 components, but the dataset stores 3"),
         ((1, 0x0001), None, "does not fit the dataset's 1-byte elements"),

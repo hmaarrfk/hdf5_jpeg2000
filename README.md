@@ -28,9 +28,12 @@ The codec is [OpenJPH](https://github.com/aous72/OpenJPH), through the
   and a `(T, Y, X, C)` colour dataset is chunked `(1, Y, X, C)`.
 * Every component of a codestream has the full image size (no subsampling)
   and the same bit depth and signedness.
-* Edge chunks are whole chunks: HDF5 pads them to the chunk shape before it
-  calls the filter, so their codestreams have the chunk's full height and
-  width.
+* **Edge chunks may hold a smaller image.** When the chunk shape does not
+  divide the dataset's shape, the last chunks hang over its edge. A
+  codestream may then be smaller than the chunk: its first sample is the
+  chunk's first sample, and it covers at least the part of the chunk that is
+  inside the dataset. Readers take its height and width from the codestream.
+  See [edge chunks](#edge-chunks).
 
 ### `cd_values`
 
@@ -46,8 +49,8 @@ Version 1:
 |---------|---------|--------|
 | `cd[0]` | Format version | `1` |
 | `cd[1]` | Element type: `size_in_bytes`, `\| 0x80` if signed, `\| 0x100` if big-endian | see [element types](#element-types) |
-| `cd[2]` | Width of the image a chunk holds | samples |
-| `cd[3]` | Height of the image a chunk holds | samples |
+| `cd[2]` | Width of the chunk's image axes; an [edge chunk](#edge-chunks)'s codestream may be narrower | samples |
+| `cd[3]` | Height of the chunk's image axes; an [edge chunk](#edge-chunks)'s codestream may be shorter | samples |
 | `cd[4]` | Components: the low 31 bits are the component count; bit 31 (`0x80000000`) set means planar | see [components](#components) |
 | `cd[5]` | Read flags, a promise about every chunk in the dataset | bit 0: each codestream has a TLM marker; bit 1: tile-parts are split at resolutions, in RLCP order; `0` promises nothing; higher bits are reserved and must be 0 |
 | `cd[6]` | Wavelet kernel, with OpenJPH's numbers | `0` = 9/7 irreversible (`irv97`), `1` = 5/3 reversible (`rev53`), `2` = `rev13`, `3` = `rev12` |
@@ -86,7 +89,8 @@ or 4, fails.
 
 #### Components
 
-For a codestream with `C` components of `H` rows and `W` columns:
+For a chunk with `C` components of `H` rows and `W` columns (`cd[3]` and
+`cd[2]` when they are present, not the size of a smaller codestream):
 
 | `cd[4]` | Where the components are | Sample `(row, column, component)` is element |
 |---------|--------------------------|----------------------------------------------|
@@ -101,6 +105,35 @@ an unsigned integer: three planar components, `0x80000003`, appear as
 `0` and `1` are the same bytes: `H * W` samples in C order, with no component
 axis or a trailing axis of length 1. `0x80000001`, a leading axis of length 1,
 is also the same bytes.
+
+#### Edge chunks
+
+HDF5 chunks all have the same shape, and HDF5 pads an edge chunk to that shape
+before it calls the filter. The filter never sees the dataset's shape, so its
+encoder compresses the padding too, and its codestreams always have the
+chunk's full height and width.
+
+A writer that encodes the codestreams itself knows the dataset's shape and can
+encode only the samples inside it. For example, a 257x700 dataset with
+256x512 chunks can store a codestream 188 wide and 256 high in the chunk at
+`(0, 512)`. This keeps the padding out of the file, and out of the reduced
+resolutions: `rev53` and `irv97` filter across the dataset's edge, so
+padding can change the samples next to that edge in each reduced resolution.
+(`rev12` and `rev13` are not affected.)
+
+The filter places such a codestream at the top left of the chunk and sets the
+rest of the chunk to 0. This needs at least 5 `cd_values`; with fewer, the
+chunk's shape is unknown and every codestream must have the chunk's full
+height and width. Three things to know:
+
+* HDF5 never returns samples outside the dataset, so the zeros are not seen.
+  If the dataset is later extended with `H5Dset_extent`, they are: the newly
+  exposed part of an existing chunk reads as 0, whatever the fill value is.
+* The filter cannot tell an edge chunk from any other, so a codestream that is
+  smaller than its chunk by mistake is not an error, and the missing samples
+  read as 0.
+* Version 0.1.0 of the plugin fails to decode these chunks with an error; it
+  does not return wrong samples.
 
 #### Read flags, kernel and decompositions
 
@@ -134,10 +167,10 @@ A reader that wants resolution `r` of a chunk, counting from the smallest:
 
 The filter, and any other reader:
 
-* needs only `cd[0]`, `cd[1]` and `cd[4]` to decode; the image shape comes
-  from the codestream;
-* checks `cd[2]` and `cd[3]` against the codestream when they are present,
-  and fails on a mismatch;
+* takes the size of the image from the codestream, and the size of the chunk
+  it goes in from `cd[2]` and `cd[3]` when they are present;
+* fails when the codestream is wider than `cd[2]` or higher than `cd[3]`, and
+  accepts a smaller one as an [edge chunk](#edge-chunks);
 * checks `cd[6]` and `cd[7]` against the codestream when they are present
   (the COD transform and decomposition count, and the ATK marker for `rev13`
   and `rev12`), and fails on a mismatch;
@@ -222,17 +255,17 @@ reads as described under
 ## Building
 
 Requirements: a C++17 compiler, CMake 3.20 or later, HDF5 2.x, and the
-shared `libojph` library 1.1.3 or later (`find_package(ojph CONFIG)`
+shared `libojph` library 1.2.2 or later (`find_package(ojph CONFIG)`
 providing `ojph::ojph`).
 
 The simplest way to get the dependencies is from conda-forge:
 
 ```
-conda create -n h5jpeg2000 -c conda-forge "hdf5>=2,<3" "libojph>=1.1.3" cmake ninja cxx-compiler
+conda create -n h5jpeg2000 -c conda-forge "hdf5>=2,<3" "libojph>=1.2.2" cmake ninja cxx-compiler
 ```
 
 `libojph` can also be built from [hmaarrfk/OpenJPH](https://github.com/hmaarrfk/OpenJPH),
-tag `ojph-1.1.3` or later:
+tag `ojph-1.2.2` or later:
 
 ```
 cmake -S OpenJPH -B OpenJPH/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
