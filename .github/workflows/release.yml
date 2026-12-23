@@ -45,8 +45,11 @@ jobs:
       - name: Run the tests
         shell: bash -el {0}
         env:
-          HDF5_PLUGIN_PATH: ${{ steps.build.outputs.plugin-dir }}
-        run: python -m pytest tests -v
+          PLUGIN_DIR: ${{ steps.build.outputs.plugin-dir }}
+        # Activating the environment can set HDF5_PLUGIN_PATH, so set it afterwards.
+        run: |
+          export HDF5_PLUGIN_PATH="$PLUGIN_DIR"
+          python -m pytest tests -v
 
       - name: Package the plugin
         id: package
