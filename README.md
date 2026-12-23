@@ -223,6 +223,37 @@ and store them with direct chunk writes (`H5Dwrite_chunk`, or
 wrote. They may record their settings in a dataset attribute; that is
 outside the filter.
 
+### Choosing the number of decompositions
+
+A solid area is cheap in every resolution but the smallest. An unsigned
+codestream subtracts half the sample range before the transform (ITU-T T.800,
+G.1.1), so zeros are not zero there, and the HT block coder stores the magnitude
+bits of every nonzero sample (ITU-T T.814, 7.3.8). The smallest resolution of a
+solid 16-bit image therefore takes about 18 bits per sample, and the default
+leaves 64 to 128 samples along its longer side for chunks of 128 or more.
+
+Writers that store solid areas or small chunks can pass a larger `cd[7]`. Three
+more decompositions than the default leave 8 to 16 samples along the longer
+side:
+
+```python
+decompositions = max(1, max(height, width).bit_length() - 4)
+```
+
+For `uint16` chunks encoded with `rev53`:
+
+| Chunk | Default | Bytes | With the rule above | Bytes |
+|-------|---------|-------|---------------------|-------|
+| 2048x2048, all 0 | 5 | 9,501 | 8 | 473 |
+| 1024x1024, synthetic image with noise | 4 | 879,291 | 7 | 873,911 |
+| 256x256, synthetic image with noise | 2 | 60,698 | 5 | 55,084 |
+
+Decoding speed stays about the same: in one test, noisy 256x256 chunks decoded
+about 4% slower and solid ones faster. A writer that encodes its own codestreams
+passes the same number to its encoder, for example as `num_decompositions` to
+`ojph.imwrite_to_memory`, and stores it in `cd[7]`. Every version of the plugin
+reads these chunks.
+
 ### `set_local`
 
 When a dataset is created, `set_local` fills all eight `cd_values` from the
