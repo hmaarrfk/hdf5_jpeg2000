@@ -527,9 +527,13 @@ size_t decode(size_t cd_nelmts, const unsigned cd_values[], size_t nbytes, size_
     uint64_t expected_components = 1;
     if (cd_nelmts >= 2)
         type = parse_element_type(cd_values[1]);
+    // The output has the chunk's shape. The codestream of an edge chunk may
+    // hold only the samples inside the dataset, at the chunk's top left.
+    image_geometry chunk = geometry;
     if (cd_nelmts >= shape_value_count) {
-        if (cd_values[2] != geometry.width || cd_values[3] != geometry.height)
-            fail("the codestream is %llu wide and %llu high, but cd_values[2] and cd_values[3] say %u by %u",
+        if (geometry.width > cd_values[2] || geometry.height > cd_values[3])
+            fail("the codestream is %llu wide and %llu high, which is larger than the %u by %u chunk that "
+                 "cd_values[2] and cd_values[3] describe",
                  static_cast<unsigned long long>(geometry.width),
                  static_cast<unsigned long long>(geometry.height), cd_values[2], cd_values[3]);
         const char *reason = nullptr;
@@ -537,7 +541,7 @@ size_t decode(size_t cd_nelmts, const unsigned cd_values[], size_t nbytes, size_
         if (reason != nullptr)
             fail("%s", reason);
         expected_components = std::max<uint64_t>(components.count, 1);
-        geometry.planar = components.planar;
+        chunk = {cd_values[3], cd_values[2], geometry.components, components.planar};
     }
     if (geometry.components != expected_components)
         fail("the codestream has %llu components, but the dataset stores %llu",
@@ -549,9 +553,11 @@ size_t decode(size_t cd_nelmts, const unsigned cd_values[], size_t nbytes, size_
     if (cd_nelmts == value_count)
         check_read_values(cd_values, codestream, static_cast<const unsigned char *>(*buf), nbytes);
 
-    uint64_t sample_count = checked_product(checked_product(geometry.height, geometry.width), geometry.components);
+    uint64_t sample_count = checked_product(checked_product(chunk.height, chunk.width), chunk.components);
     size_t output_size = static_cast<size_t>(checked_product(sample_count, type.size));
     hdf5_buffer output = allocate(output_size);
+    if (geometry.width < chunk.width || geometry.height < chunk.height)
+        std::memset(output.get(), 0, output_size);
 
     int64_t codestream_minimum, codestream_maximum, type_minimum, type_maximum;
     minimum_and_maximum(bit_depth, codestream_signed, codestream_minimum, codestream_maximum);
@@ -575,7 +581,7 @@ size_t decode(size_t cd_nelmts, const unsigned cd_values[], size_t nbytes, size_
             int64_t value = unsigned_32_bit ? static_cast<int64_t>(static_cast<uint32_t>(samples[column]))
                                             : static_cast<int64_t>(samples[column]);
             value = std::min(std::max(value, minimum), maximum);
-            size_t offset = sample_offset(row, column, component, geometry);
+            size_t offset = sample_offset(row, column, component, chunk);
             store_bits(output.get() + offset * type.size, static_cast<uint32_t>(value), type);
         }
     }
