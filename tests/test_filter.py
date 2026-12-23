@@ -103,11 +103,7 @@ def test_round_trip_through_filter(tmp_path, dtype, element_type, shape, chunks,
 
 @pytest.mark.parametrize("kernel", ["irv97", "rev53", "rev13", "rev12"])
 @pytest.mark.parametrize("decompositions", [0, 3, None])
-def test_encode_with_each_kernel(request, tmp_path, kernel, decompositions):
-    if decompositions == 0 and kernel != "irv97":
-        request.applymarker(
-            pytest.mark.xfail(strict=True, reason="libojph decodes a 0 sample as 32768 with no decompositions")
-        )
+def test_encode_with_each_kernel(tmp_path, kernel, decompositions):
     images = random_samples(np.uint16, (2, 256, 320), seed=7) >> 4
     compression_opts = (1, 0x02, 320, 256, 0, 3, KERNELS[kernel])
     if decompositions is not None:

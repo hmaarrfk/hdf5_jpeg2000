@@ -255,17 +255,17 @@ reads as described under
 ## Building
 
 Requirements: a C++17 compiler, CMake 3.20 or later, HDF5 2.x, and the
-shared `libojph` library 1.1.3 or later (`find_package(ojph CONFIG)`
+shared `libojph` library 1.2.2 or later (`find_package(ojph CONFIG)`
 providing `ojph::ojph`).
 
 The simplest way to get the dependencies is from conda-forge:
 
 ```
-conda create -n h5jpeg2000 -c conda-forge "hdf5>=2,<3" "libojph>=1.1.3" cmake ninja cxx-compiler
+conda create -n h5jpeg2000 -c conda-forge "hdf5>=2,<3" "libojph>=1.2.2" cmake ninja cxx-compiler
 ```
 
 `libojph` can also be built from [hmaarrfk/OpenJPH](https://github.com/hmaarrfk/OpenJPH),
-tag `ojph-1.1.3` or later:
+tag `ojph-1.2.2` or later:
 
 ```
 cmake -S OpenJPH -B OpenJPH/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
