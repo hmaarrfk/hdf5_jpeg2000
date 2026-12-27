@@ -428,6 +428,22 @@ def test_filter_values_that_do_not_match_the_chunks(tmp_path, filter_values, enc
         assert message in str(error.value)
 
 
+@pytest.mark.parametrize("dtype, element_type", [("u1", 0x01), ("i1", 0x81), ("u2", 0x02), ("i2", 0x82), ("u4", 0x04), ("i4", 0x84)])
+@pytest.mark.parametrize("extreme", ["min", "max"])
+def test_solid_chunks_are_small_with_enough_decompositions(tmp_path, dtype, element_type, extreme):
+    height, width = 768, 1024
+    decompositions = max(1, max(height, width).bit_length() - 4)
+    data = np.full((height, width), getattr(np.iinfo(dtype), extreme), dtype)
+    with h5py.File(tmp_path / "data.h5", "w") as file:
+        dataset = file.create_dataset(
+            "data", data=data, chunks=data.shape, compression=FILTER_ID,
+            compression_opts=(1, element_type, width, height, 0, 3, KERNELS["rev53"], decompositions),
+        )
+        assert dataset.id.get_storage_size() < 1024
+    with h5py.File(tmp_path / "data.h5", "r") as file:
+        np.testing.assert_array_equal(file["data"][...], data)
+
+
 def test_values_set_local_writes_for_an_interleaved_image(tmp_path):
     images = random_samples(np.uint8, (2, 480, 640, 3), seed=9)
     with h5py.File(tmp_path / "data.h5", "w") as file:
